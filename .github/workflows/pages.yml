@@ -1,7 +1,8 @@
 name: Deploy site
 
 # Publishes site/ (HTML + the JSON written by steamwait/predict.py) to GitHub Pages
-# whenever it changes on main.
+# whenever it changes on main. Two jobs, as GitHub recommends: the upload is fully
+# finished before the deploy job looks for it.
 
 on:
   push:
@@ -16,23 +17,26 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/configure-pages@v5
+      - name: Site size
+        run: du -sh site site/data && find site -type f | wc -l
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
   deploy:
+    needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/configure-pages@v5
-      # Name the artifact per attempt, so "Re-run jobs" doesn't trip over the first attempt's upload.
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-          name: github-pages-${{ github.run_attempt }}
       - id: deployment
         uses: actions/deploy-pages@v4
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}

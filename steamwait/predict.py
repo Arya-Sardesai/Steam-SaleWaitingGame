@@ -124,6 +124,20 @@ def train_timing(gaps, event_dates, as_of, card):
     return models
 
 
+RECORD_CAP_MIN_SALES = 5          # need this many past sales before trusting a game's record as a ceiling
+RECORD_CAP_SLACKS = (0, 5, 10, 15)  # points above its deepest-ever cut, tried smallest first
+
+
+def record_cap(hi, max_cut_so_far, n_prev_sales, slack):
+    """Cap the top of the discount range near the game's own deepest-ever cut.
+    Only for games with enough history; others keep the model's range."""
+    if slack is None:
+        return hi
+    cap = np.asarray(max_cut_so_far, dtype=float) + slack
+    use = (np.asarray(n_prev_sales) >= RECORD_CAP_MIN_SALES) & ~np.isnan(cap)
+    return np.where(use, np.minimum(hi, cap), hi)
+
+
 def train_depth(con, event_dates, as_of, card):
     depth = F.build_depth_rows(con, event_dates)
     depth = depth[(depth["n_prev_sales"] >= 1) & (depth["start_date"] < as_of)]
@@ -145,9 +159,29 @@ def train_depth(con, event_dates, as_of, card):
         "conformal_margin_points": round(margin, 2),
         "widened_range_coverage": round(float(np.average((y >= lo - margin) & (y <= hi + margin), weights=w)), 3),
     }
+    # Record cap: a game that has never gone past -40% in 10 sales shouldn't be shown "-55%".
+    # Pick the tightest slack that keeps held-out coverage within 1 point of the uncapped range.
+    lo_w, hi_w = lo - margin, hi + margin
+    base_cov = float(np.average((y >= lo_w) & (y <= hi_w), weights=w))
+    slack = None
+    for sl in RECORD_CAP_SLACKS:
+        hi_c = np.maximum(record_cap(hi_w, cal["max_cut_so_far"], cal["n_prev_sales"], sl), lo_w)
+        cov = float(np.average((y >= lo_w) & (y <= hi_c), weights=w))
+        if cov >= base_cov - 0.01:
+            slack = sl
+            card["discount"]["record_cap"] = {
+                "min_past_sales": RECORD_CAP_MIN_SALES, "slack_points": sl,
+                "coverage_after_cap": round(cov, 3),
+                "mean_range_width_before": round(float(np.average(hi_w - lo_w, weights=w)), 1),
+                "mean_range_width_after": round(float(np.average(hi_c - lo_w, weights=w)), 1),
+            }
+            break
     d = card["discount"]
-    print(f"discount: MAE {d['mae_points']} pts | coverage {raw_cov:.0%} -> {d['widened_range_coverage']:.0%}")
-    return models, margin, depth
+    cap_txt = (f" | record cap +{slack} pts -> coverage {d['record_cap']['coverage_after_cap']:.0%}, "
+               f"width {d['record_cap']['mean_range_width_before']} -> {d['record_cap']['mean_range_width_after']} pts"
+               if slack is not None else " | record cap: none (would cost coverage)")
+    print(f"discount: MAE {d['mae_points']} pts | coverage {raw_cov:.0%} -> {d['widened_range_coverage']:.0%}{cap_txt}")
+    return models, margin, depth, slack
 
 
 # ---------- today's state per game ----------
@@ -407,7 +441,7 @@ def main() -> None:
     gaps = F.load_gaps(con)
     card = {"as_of": as_of.date().isoformat()}
     timing = train_timing(gaps, event_dates, as_of, card)
-    depth_models, margin, depth = train_depth(con, event_dates, as_of, card)
+    depth_models, margin, depth, cap_slack = train_depth(con, event_dates, as_of, card)
     games, now = todays_rows(con, gaps, depth, event_dates, as_of)
     now = now.join(games.set_index("appid")[["typical_days_between_sales"]], on="appid")
 
@@ -419,9 +453,11 @@ def main() -> None:
         now["p14"] = np.maximum(now["p14"], now["p7"])          # cumulative: p7 <= p14 <= p30
         now["p30"] = np.maximum(now["p30"], now["p14"])
         lo, mid, hi = (depth_models[a].predict(depth_X_today(now)) for a in (0.1, 0.5, 0.9))
-        now["cut_lo"] = np.clip(np.minimum(lo, mid) - margin, 5, 95)
+        hi_w = record_cap(np.maximum(hi, mid) + margin, now["max_cut_so_far"], now["n_prev_sales"], cap_slack)
+        mid = np.minimum(mid, hi_w)
+        now["cut_hi"] = np.clip(hi_w, 5, 95)
         now["cut_mid"] = np.clip(mid, 5, 95)
-        now["cut_hi"] = np.clip(np.maximum(hi, mid) + margin, 5, 95)
+        now["cut_lo"] = np.clip(np.minimum(np.minimum(lo, mid) - margin, now["cut_hi"]), 5, 95)
         sv = shap.TreeExplainer(timing[30]).shap_values(Xn)
         sv = sv[1] if isinstance(sv, list) else sv
         shap_df = pd.DataFrame(sv, columns=Xn.columns)

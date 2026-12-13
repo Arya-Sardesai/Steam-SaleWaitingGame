@@ -17,8 +17,12 @@ from pydantic import BaseModel, Field, field_validator
 
 try:                       # works both as `api.app` (repo) and `app` (inside the Docker image)
     from .store import Store
+    from .alerts import router as alerts_router
+    from .db import get_db
 except ImportError:
     from store import Store
+    from alerts import router as alerts_router
+    from db import get_db
 
 store = Store.from_env()
 
@@ -30,10 +34,13 @@ app = FastAPI(
         "the chance it goes on sale within 7, 14 and 30 days, the likely discount and price, "
         "and the next Steam seasonal sale.\n\n"
         "**Steam (PC) only.** Prices in CAD. Updated daily. Forecasts are probabilities, not promises.\n\n"
+        "**Email alerts:** `POST /alerts` with an email and a Steam app id. The first alert for an address "
+        "sends a confirmation link; every alert email has a one-click unsubscribe.\n\n"
         "Website: https://arya-sardesai.github.io/Steam-SaleWaitingGame/"
     ),
 )
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
+app.include_router(alerts_router)
 
 PC_PLATFORMS = {"pc", "steam", "windows", "win", "mac", "macos", "linux", "steam deck", "steamdeck"}
 NOTE = ("Probabilities, not promises: a 70% chance means about 7 in 10 similar situations ended in a sale. "
@@ -189,7 +196,11 @@ def root():
 @app.get("/health", tags=["meta"])
 def health():
     idx = store.index()
-    return {"status": "ok", "data_as_of": idx["as_of"], "games": len(idx["games"])}
+    try:
+        alerts = get_db().kind
+    except Exception:  # noqa: BLE001
+        alerts = "unavailable"
+    return {"status": "ok", "data_as_of": idx["as_of"], "games": len(idx["games"]), "alerts_storage": alerts}
 
 
 @app.post("/forecast", response_model=ForecastResponse, tags=["forecasts"],

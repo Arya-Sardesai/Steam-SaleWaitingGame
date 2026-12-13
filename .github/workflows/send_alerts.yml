@@ -1,0 +1,43 @@
+name: Send email alerts
+
+# After each site deploy (i.e. new daily prices), email everyone whose alert condition is now met.
+# Secrets needed (repo Settings -> Secrets and variables -> Actions):
+#   DATABASE_URL       same Postgres URL as the API's Space
+#   BREVO_API_KEY      Brevo API key
+#   ALERTS_FROM_EMAIL  the sender address verified in Brevo
+
+on:
+  workflow_run:
+    workflows: ["Deploy site"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only list who would be emailed"
+        type: boolean
+        default: false
+
+concurrency:
+  group: alerts
+  cancel-in-progress: false
+
+jobs:
+  send:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r api/requirements.txt
+      - name: Check alerts and send emails
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          ALERTS_FROM_EMAIL: ${{ secrets.ALERTS_FROM_EMAIL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then echo "DATABASE_URL not set yet; skipping."; exit 0; fi
+          python -m api.notify --data-dir site/data ${{ inputs.dry_run && '--dry-run' || '' }}

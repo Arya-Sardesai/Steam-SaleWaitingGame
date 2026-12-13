@@ -38,9 +38,72 @@ function toggleWatch(id) {
   setWatchlist(ids.includes(id) ? ids.filter((x) => x !== id) : [id, ...ids]);
   return watchlist().includes(id);
 }
-function paintWatchCount() {
+function paintWatchCount(newAlerts = 0) {
   const n = watchlist().length;
-  document.getElementById("watch-count").textContent = n ? ` ${n}` : "";
+  const el = document.getElementById("watch-count");
+  el.textContent = n ? ` ${n}` : "";
+  el.classList.toggle("nav__count--new", newAlerts > 0);
+  el.title = newAlerts ? `${newAlerts} new alert${newAlerts === 1 ? "" : "s"}` : "";
+}
+
+// ---------------------------------------------------------------- alerts (checked each visit, this browser only)
+// There's no server, so alerts can't reach you while the site is closed. They show up the next time
+// you open it: a badge on Watchlist, a banner on Discover, and a tag on the game's row.
+const SEEN_KEY = "swg.alerts_seen";
+const LIKELY_7D = 0.5;
+function seenAlerts() { try { return JSON.parse(localStorage.getItem(SEEN_KEY)) ?? {}; } catch { return {}; } }
+function markSeen(alerts) {
+  const seen = seenAlerts();
+  alerts.forEach((a) => { seen[a.id] = a.key; });
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch { /* storage blocked */ }
+}
+function alertFor(g) {
+  if (g.status === "on_sale") {
+    const atLow = g.lowest_ever != null && g.price <= g.lowest_ever + 0.005;
+    return atLow
+      ? { id: g.id, key: `atl:${g.price}`, kind: "atl", label: "All-time low", text: `${money(g.price)}, −${g.cut_now}%. The lowest price on record.` }
+      : { id: g.id, key: `sale:${g.price}`, kind: "sale", label: "On sale", text: `${money(g.price)}, −${g.cut_now}%.${g.lowest_ever != null ? ` It has been ${money(g.lowest_ever)} before.` : ""}` };
+  }
+  if (g.status === "forecast" && g.p7 >= LIKELY_7D)
+    return { id: g.id, key: `likely:${g.next_event ?? ""}`, kind: "likely", label: "Sale likely this week", text: `${pct(g.p7)} chance within 7 days. Hold off buying.` };
+  return null;
+}
+async function watchedAlerts() {
+  const games = (await Promise.all(watchlist().map((id) => game(id).catch(() => null)))).filter(Boolean);
+  const seen = seenAlerts();
+  return games.map((g) => ({ g, a: alertFor(g) })).filter((x) => x.a).map((x) => ({ ...x, isNew: seen[x.a.id] !== x.a.key }));
+}
+async function refreshAlertBadge() {
+  const all = await watchedAlerts().catch(() => []);
+  paintWatchCount(all.filter((x) => x.isNew).length);
+  return all;
+}
+
+// calendar reminder for the next Steam sale (.ics works with Google, Apple and Outlook calendars)
+function downloadReminder(g) {
+  const d = g.next_event.replace(/-/g, "");
+  const next = new Date(parseDay(g.next_event).getTime() + DAY_MS).toISOString().slice(0, 10).replace(/-/g, "");
+  const icsText = (t) => String(t).replace(/\\/g, "\\\\").replace(/([,;])/g, "\\$1").replace(/\n/g, "\\n");
+  const url = `${location.origin}${location.pathname}#/game/${g.id}`;
+  const desc = [
+    g.p30 != null ? `${pct(g.p30)} chance ${g.name} goes on sale within 30 days (forecast of ${cache.index?.as_of ?? ""}).` : "",
+    g.price_range ? `Likely sale price: ${money(g.price_range[0])}-${money(g.price_range[1])} (now ${money(g.price)}).` : "",
+    "Probabilities, not promises.", url,
+  ].filter(Boolean).join("\n");
+  const lines = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Sale Waiting Game//EN", "BEGIN:VEVENT",
+    `UID:swg-${g.id}-${d}@sale-waiting-game`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
+    `DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${next}`,
+    `SUMMARY:${icsText(`${g.next_event_name ?? "Steam sale"}: check ${g.name}`)}`,
+    `DESCRIPTION:${icsText(desc)}`, `URL:${url}`,
+    "BEGIN:VALARM", "TRIGGER:PT10H", "ACTION:DISPLAY", `DESCRIPTION:${icsText(`Check ${g.name} on Steam`)}`, "END:VALARM",
+    "END:VEVENT", "END:VCALENDAR",
+  ];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/calendar" }));
+  a.download = `${g.name.replace(/[^\w]+/g, "-").toLowerCase()}-sale-reminder.ics`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ---------------------------------------------------------------- formatting
@@ -77,6 +140,46 @@ document.addEventListener("error", (e) => {
 
 const badgeP = (p) => `<span class="badge">${pct(p)}</span>`;
 const badgeCut = (c) => `<span class="badge badge--sale">−${c}%</span>`;
+
+// ---------------------------------------------------------------- email alerts (through the API)
+const API_URL = "https://steam-sale-api.onrender.com";
+const EMAIL_KEY = "swg.email";
+function savedEmail() { try { return localStorage.getItem(EMAIL_KEY) ?? ""; } catch { return ""; } }
+function savedFrequency() { try { return localStorage.getItem("swg.frequency") ?? "instant"; } catch { return "instant"; } }
+
+function mountAlertForm(form, g) {
+  const kind = form.elements.kind, target = form.querySelector(".alert-form__target"), msg = form.querySelector(".alert-form__msg");
+  const btn = form.querySelector("button[type=submit]");
+  kind.addEventListener("change", () => { target.hidden = kind.value !== "below"; });
+  const say = (text, tone = "") => { msg.textContent = text; msg.dataset.tone = tone; };
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = form.elements.email.value.trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) return say("That doesn't look like an email address.", "bad");
+    const body = { email, appid: g.id, kind: kind.value, frequency: form.elements.frequency.value };
+    try { localStorage.setItem("swg.frequency", body.frequency); } catch { /* storage blocked */ }
+    if (kind.value === "below") {
+      body.target_price = Number(form.elements.target.value);
+      if (!(body.target_price > 0)) return say("Set the price you'd pay.", "bad");
+    }
+    try { localStorage.setItem(EMAIL_KEY, email); } catch { /* storage blocked */ }
+    btn.disabled = true;
+    say("Setting it up…");
+    const slow = setTimeout(() => say("Waking up the alert server. After a quiet spell this can take up to a minute…"), 4000);
+    try {
+      const r = await fetch(`${API_URL}/alerts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) say(data.message ?? "Done.", "good");
+      else say(typeof data.detail === "string" ? data.detail : data.detail?.[0]?.msg?.replace(/^Value error, /, "") ?? "Something went wrong. Try again.", "bad");
+    } catch {
+      say("Couldn't reach the alert server. Try again in a minute.", "bad");
+    } finally {
+      clearTimeout(slow);
+      btn.disabled = false;
+    }
+  });
+}
 
 // ---------------------------------------------------------------- tooltip
 function showTip(html, x, y) {
@@ -226,8 +329,11 @@ async function discoverPage() {
   const up = upcomingEvents(idx, 4);
   const next = up[0];
   const onSale = idx.games.filter((g) => g[2] === "s").length;
+  const fresh = (await refreshAlertBadge()).filter((x) => x.isNew);
 
   $app.innerHTML = `
+    ${fresh.length ? `<a class="banner" href="#/watchlist"><div class="wrap"><b>${plural(fresh.length, "alert")} on your watchlist</b>
+      <span>${fresh.slice(0, 3).map((x) => `${esc(x.g.name)}: ${x.a.label.toLowerCase()}`).join(" · ")}${fresh.length > 3 ? " · …" : ""}</span><span class="mono">See watchlist →</span></div></a>` : ""}
     <section class="band">
       <div class="wrap">
         <div class="hero">
@@ -322,8 +428,39 @@ async function gamePage(id) {
           <div class="ghead__meta">${meta.map(esc).join(" · ")}</div>
           <div class="ghead__price"><b>${money(g.price)}</b>${g.status === "on_sale" ? `<s>${money(g.regular)}</s><span class="up">−${g.cut_now}%</span>` : `<span class="muted">full price</span>`}</div>
           <div class="actions">
-            <button class="btn ${watching ? "btn--on" : ""}" id="watch">${watching ? "Watching" : "+ Watch"}</button>
+            <button class="btn ${watching ? "btn--on" : ""}" id="watch" aria-expanded="${watching}">${watching ? "Alert set ✓" : "Set an alert"}</button>
             <a class="btn" href="https://store.steampowered.com/app/${g.id}" target="_blank" rel="noopener">Steam page ↗</a>
+          </div>
+          <div class="alert-panel" id="alert-panel" ${watching ? "" : "hidden"}>
+            <form class="alert-form" id="alert-form" novalidate>
+              <label class="alert-form__row">Email me when it
+                <select name="kind">
+                  <option value="sale">goes on sale</option>
+                  <option value="atl">hits its all-time low${g.lowest_ever != null ? ` (${money(g.lowest_ever)})` : ""}</option>
+                  <option value="below">drops below…</option>
+                </select>
+                <span class="alert-form__target" hidden>$<input name="target" type="number" min="0.5" step="0.01" inputmode="decimal"
+                  value="${g.price_range ? Math.round(g.price_range[1]) : g.price ? Math.round(g.price * 0.6) : ""}" aria-label="Target price"></span>
+              </label>
+              <label class="alert-form__row">How often
+                <select name="frequency">
+                  ${[["instant", "Right away"], ["weekly", "Weekly summary of all my games"], ["monthly", "Monthly summary of all my games"],
+                     ["instant_weekly", "Right away, plus a weekly summary"]]
+                    .map(([v, l]) => `<option value="${v}" ${savedFrequency() === v ? "selected" : ""}>${l}</option>`).join("")}
+                </select>
+              </label>
+              <div class="alert-form__row">
+                <input name="email" type="email" required placeholder="you@email.com" autocomplete="email" aria-label="Email address" value="${esc(savedEmail())}">
+                <button class="btn btn--small btn--on" type="submit">Email me</button>
+              </div>
+              <p class="alert-form__msg" role="status"></p>
+            </form>
+            <p class="small muted">One confirmation email the first time. How often applies to all your alerts, and every email has a link to change it or unsubscribe. Your address is used for nothing else.</p>
+            <div class="alert-panel__opts">
+              ${g.next_event ? `<button class="btn btn--small" id="ics">Add ${esc(g.next_event_name ?? "the next sale")} to my calendar</button>` : ""}
+              <a class="btn btn--small" href="https://store.steampowered.com/app/${g.id}" target="_blank" rel="noopener">Wishlist on Steam ↗</a>
+            </div>
+            <p class="small muted">Also added to your Watchlist here, so it's flagged when you next visit.</p>
           </div>
         </div>
         ${art(g.id, g.name)}
@@ -396,8 +533,15 @@ async function gamePage(id) {
   $app.querySelector("#watch").addEventListener("click", (e) => {
     const on = toggleWatch(g.id);
     e.currentTarget.classList.toggle("btn--on", on);
-    e.currentTarget.textContent = on ? "Watching" : "+ Watch";
+    e.currentTarget.textContent = on ? "Alert set ✓" : "Set an alert";
+    e.currentTarget.setAttribute("aria-expanded", on);
+    $app.querySelector("#alert-panel").hidden = !on;
+    if (on) fetch(`${API_URL}/health`).catch(() => {});   // start waking the free server while they type
+    if (on) { const a = alertFor(g); if (a) markSeen([a]); } // you've just seen today's state
+    refreshAlertBadge();
   });
+  $app.querySelector("#ics")?.addEventListener("click", () => downloadReminder(g));
+  mountAlertForm($app.querySelector("#alert-form"), g);
   const state = { mode: "price", range: "1095" };
   const chartEl = $app.querySelector("#chart");
   const draw = () => priceChart(chartEl, g, idx, state);
@@ -557,23 +701,29 @@ async function watchlistPage() {
   games.sort((a, b) => (order[a.verdict] ?? 4) - (order[b.verdict] ?? 4) || (b.p30 ?? 0) - (a.p30 ?? 0));
   const word = (g) => (VERDICTS[g.verdict ?? "none"] ?? VERDICTS.none).word;
   const color = (g) => (g.verdict === "wait" ? "hot" : g.verdict === "on_sale" || g.verdict === "buy" ? "up" : "");
+  const alerts = await watchedAlerts();
+  const alertOf = Object.fromEntries(alerts.map((x) => [x.g.id, x]));
+  const fresh = alerts.filter((x) => x.isNew);
+  const tag = (g) => { const x = alertOf[g.id]; return x ? `<span class="tag tag--${x.a.kind}">${x.isNew ? "New · " : ""}${x.a.label}</span> ` : ""; };
 
   $app.innerHTML = `
     <section class="band"><div class="wrap"><div class="page-head">
       <h1 class="h1" style="font-size:clamp(48px,7vw,88px)">Watchlist</h1>
-      <p>${games.length ? `${plural(games.length, "game")}, on sale first.` : "Nothing here yet. Open any game and hit Watch."} Saved in this browser only. No account, nothing sent anywhere.</p>
+      <p>${games.length ? `${plural(games.length, "game")}, on sale first.${fresh.length ? ` <b class="hot">${plural(fresh.length, "new alert")}</b> since your last visit.` : ""}` : "Nothing here yet. Open any game and hit Set an alert."} Saved in this browser only. No account, nothing sent anywhere.</p>
       <div style="margin-top:24px;max-width:640px">${searchHTML("Add a game…")}</div>
     </div></div></section>
     <div class="wrap" style="margin-top:36px">
       ${games.length ? `<ul class="rows">${games.map((g) => `<li style="display:grid;grid-template-columns:1fr auto;gap:16px;align-items:center;border-bottom:1px solid var(--rule)">
         <a class="row" style="border:0" href="#/game/${g.id}">${art(g.id, g.name)}
-          <span><span class="row__name">${esc(g.name)}</span><br><span class="row__sub">${g.status === "on_sale" ? `−${g.cut_now}% today${g.price <= (g.lowest_ever ?? 0) + 0.005 ? " · all-time low" : ""}` : g.price_range ? `likely ${money(g.price_range[0])}–${money(g.price_range[1])} on sale` : "no sales on record"}</span></span>
+          <span>${tag(g)}<span class="row__name">${esc(g.name)}</span><br><span class="row__sub">${g.status === "on_sale" ? `−${g.cut_now}% today${g.price <= (g.lowest_ever ?? 0) + 0.005 ? " · all-time low" : ""}` : g.price_range ? `likely ${money(g.price_range[0])}–${money(g.price_range[1])} on sale` : "no sales on record"}</span></span>
           <span class="row__num">${money(g.price)}</span>
           <span class="row__big ${color(g)}" style="font-size:16px;text-transform:uppercase">${word(g)}${g.p30 != null ? ` ${pct(g.p30)}` : ""}</span></a>
         <button class="btn" data-rm="${g.id}" style="padding:5px 9px;font-size:11px">Remove</button></li>`).join("")}</ul>` : ""}
     </div>`;
   mountSearch($app.querySelector(".search"), idx.games);
   $app.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => { toggleWatch(Number(b.dataset.rm)); watchlistPage(); }));
+  markSeen(alerts.map((x) => x.a));          // tags stay "New" for this visit, then quieten down
+  paintWatchCount(0);
 }
 
 // ---------------------------------------------------------------- How it works
@@ -711,6 +861,25 @@ async function dataPage() {
       </section>
 
       <section class="section">
+        <div class="sec-head"><h2 class="h2">Use the API</h2><a href="${API_URL}/docs" target="_blank" rel="noopener">Interactive docs ↗</a></div>
+        <div class="cols" style="margin-top:14px">
+          <div class="prose">
+            <p>Everything on this site is also available as JSON, from a small FastAPI service. Send a game name and get back its price, the chance of a sale within 7, 14 and 30 days, the likely sale price, its all-time low and the next Steam sale.</p>
+            <p>The same service handles email alerts: it stores who asked for what in Postgres, and a GitHub Action checks every alert against each day's prices and emails the matches. The first alert for an address needs a confirmation click, and every email has a one-click unsubscribe.</p>
+            <p class="small muted">Free hosting goes to sleep when idle, so the first request after a quiet spell can take up to a minute.</p>
+          </div>
+          <div class="code">curl -X POST ${API_URL}/forecast \\
+  -H "Content-Type: application/json" \\
+  -d '{"game": "Elden Ring", "platform": "PC"}'
+
+GET  /games/{appid}?history=true
+GET  /games/search?q=hades
+GET  /deals/at_all_time_low
+POST /alerts   {"email", "appid", "kind"}</div>
+        </div>
+      </section>
+
+      <section class="section">
         <div class="sec-head"><h2 class="h2">Method and limits</h2></div>
         <div class="cols prose" style="max-width:none;margin-top:14px">
           <div>
@@ -732,5 +901,6 @@ async function dataPage() {
 // ---------------------------------------------------------------- boot
 window.addEventListener("hashchange", () => { document.title = "Sale Waiting Game: buy now or wait for the Steam sale?"; route(); });
 paintWatchCount();
+refreshAlertBadge();
 index().then((idx) => { document.getElementById("asof").textContent = `prices as of ${fmtDate(parseDay(idx.as_of))}`; }).catch(() => {});
 route();

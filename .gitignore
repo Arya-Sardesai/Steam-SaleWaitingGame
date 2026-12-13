@@ -227,3 +227,6 @@ dbt/target/
 dbt/logs/
 logs/
 dbt/.user.yml
+
+alerts.db
+alerts_watchlist.txt

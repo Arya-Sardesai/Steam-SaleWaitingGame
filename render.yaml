@@ -1,0 +1,24 @@
+# Render Blueprint: deploys api/ as a free Docker web service.
+# Render: New -> Blueprint -> pick this repo. It redeploys on every push to main once the tests pass.
+services:
+  - type: web
+    name: steam-sale-api
+    runtime: docker
+    plan: free
+    region: oregon
+    rootDir: api
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL
+        sync: false          # you paste these in when creating the Blueprint
+      - key: BREVO_API_KEY
+        sync: false
+      - key: ALERTS_FROM_EMAIL
+        sync: false
+      - key: PUBLIC_API_URL
+        value: https://steam-sale-api.onrender.com
+      - key: SITE_URL
+        value: https://arya-sardesai.github.io/Steam-SaleWaitingGame

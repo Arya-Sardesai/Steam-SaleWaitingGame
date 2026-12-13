@@ -57,6 +57,8 @@ class Store:
             data = json.loads((self.data_dir / rel).read_text(encoding="utf-8"))
         else:
             r = self._client.get(f"{self.data_url}/{rel}")
+            if r.status_code == 404:
+                raise FileNotFoundError(rel)
             r.raise_for_status()
             data = r.json()
         with self._lock:
@@ -78,7 +80,10 @@ class Store:
     def game(self, appid: int) -> dict | None:
         idx = self.index()
         shard = f"games/{appid % idx['shards']:02d}.json"
-        return self._load(shard).get(str(appid))
+        try:
+            return self._load(shard).get(str(appid))
+        except FileNotFoundError:
+            return None
 
     # ------------------------------------------------------------------ name search
     def _name_table(self) -> list:

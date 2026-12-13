@@ -303,3 +303,32 @@ main { outline: none; min-height: 60vh; }
   .label { letter-spacing: 0.02em; }
   .grid { gap: 22px 14px; }
 }
+
+/* ---------- alerts ---------- */
+.nav__count--new::after { content: ""; display: inline-block; width: 7px; height: 7px; background: var(--orange); margin-left: 4px; vertical-align: 2px; }
+.alert-panel { margin-top: 16px; border-left: 3px solid var(--orange); padding: 4px 0 4px 16px; max-width: 560px; }
+.alert-panel[hidden] { display: none; }
+.alert-panel p { margin: 0 0 10px; font-size: 14px; color: var(--on-dark-2); }
+.alert-panel b { color: var(--on-dark); }
+.alert-panel__opts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.btn--small { font-size: 11.5px; padding: 6px 10px; }
+.banner { display: block; background: var(--orange); color: var(--dark); text-decoration: none; }
+.banner .wrap { display: flex; gap: 18px; align-items: baseline; padding-top: 10px; padding-bottom: 10px; flex-wrap: wrap; font-size: 14px; }
+.banner .mono { margin-left: auto; font-size: 12px; }
+.banner:hover b { text-decoration: underline; }
+.tag { display: inline-block; font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 6px; margin-bottom: 3px; color: #fff; background: var(--ink); }
+.tag--atl, .tag--sale { background: var(--green); }
+.tag--likely { background: var(--orange); }
+.alert-form { margin: 4px 0 10px; }
+.alert-form__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 14px; color: var(--on-dark); }
+.alert-form select, .alert-form input { font: inherit; font-size: 14px; background: #fff; color: var(--ink); border: 2px solid #fff; padding: 6px 8px; border-radius: 0; }
+.alert-form select:focus, .alert-form input:focus { outline: none; border-color: var(--orange); }
+.alert-form input[type=email] { flex: 1; min-width: 200px; }
+.alert-form__target { display: inline-flex; align-items: center; gap: 4px; }
+.alert-form__target[hidden] { display: none; }
+.alert-form__target input { width: 90px; }
+.alert-form button[disabled] { opacity: 0.6; cursor: wait; }
+.alert-form__msg { min-height: 1.4em; margin: 0 !important; font-size: 14px !important; color: var(--on-dark) !important; }
+.alert-form__msg[data-tone=good] { color: #9DC0A2 !important; }
+.alert-form__msg[data-tone=bad] { color: #F0A070 !important; }
+.code { background: var(--ink); color: var(--on-dark); font-family: var(--mono); font-size: 13px; padding: 16px 18px; overflow-x: auto; white-space: pre; line-height: 1.5; }

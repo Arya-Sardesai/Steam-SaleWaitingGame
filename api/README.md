@@ -1,19 +1,8 @@
----
-title: Sale Waiting Game API
-emoji: 🎮
-colorFrom: gray
-colorTo: yellow
-sdk: docker
-app_port: 7860
-pinned: false
-short_description: Steam sale forecasts as JSON. Buy now or wait?
----
-
 # Sale Waiting Game API
 
 Steam sale forecasts as JSON. Send a game and get back today's price, the chance it goes on sale within 7, 14 and 30 days, the likely sale price, its all-time low, and the next Steam seasonal sale.
 
-- **Live docs:** https://arya2305-steam-sale-api.hf.space/docs
+- **Live docs:** https://steam-sale-api.onrender.com/docs
 - **Website:** https://arya-sardesai.github.io/Steam-SaleWaitingGame/
 
 Steam (PC) only. Prices are in CAD and updated daily, from the same forecasts as the website. **Forecasts are probabilities, not promises.**
@@ -21,7 +10,7 @@ Steam (PC) only. Prices are in CAD and updated daily, from the same forecasts as
 ## Example
 
 ```bash
-curl -X POST https://arya2305-steam-sale-api.hf.space/forecast \
+curl -X POST https://steam-sale-api.onrender.com/forecast \
   -H "Content-Type: application/json" \
   -d '{"game": "Hades II", "platform": "PC"}'
 ```
@@ -59,15 +48,38 @@ curl -X POST https://arya2305-steam-sale-api.hf.space/forecast \
 | `GET` | `/deals/{list}` | `likely_soon`, `biggest_savings`, `at_all_time_low`, `dont_buy_yet` |
 | `GET` | `/model` | Model accuracy on the held-out year, vs a seasonal-sale baseline |
 | `GET` | `/health` | Status, date of the data, and number of games |
+| `POST` | `/alerts` | Email alert. Body: `{"email", "appid", "kind": "sale" \| "atl" \| "below", "target_price"}` |
 
 What you get back:
 - **Consoles:** a `platform` other than PC returns `422`.
 - **Unknown games:** a game that isn't tracked returns `404` with a hint.
 - **Never-discounted games:** they have `"status": "no_history"` and no `chance_of_sale`, since there's nothing to learn from yet.
 
+## Email alerts
+
+1. `POST /alerts` stores the request in Postgres. The first alert for an address sends a confirmation link (double opt-in), and nothing else is sent until it's clicked.
+2. After each daily site update, a GitHub Action (`send_alerts.yml`) runs `python -m api.notify`. It checks every confirmed alert against the new prices and sends each person one email listing all their matches, through Brevo's API.
+3. Each alert fires once per sale, then re-arms when the game goes back to full price. Every email has a one-click unsubscribe, for one alert or for all of them.
+
+Only the email address and the alert are stored. The API is rate-limited, with up to 25 alerts per address.
+
+Settings, as Render environment variables and GitHub secrets:
+
+| Name | What |
+|---|---|
+| `DATABASE_URL` | Postgres connection string (e.g. Neon free tier) |
+| `BREVO_API_KEY` | Brevo API key (free: 300 emails/day) |
+| `ALERTS_FROM_EMAIL` | sender address verified in Brevo |
+
+With none set, it uses a local SQLite file and prints emails instead of sending them, which is how local runs and the tests work.
+
 ## How it works
 
 The API is read-only and has no database. It reads the JSON the website publishes on GitHub Pages and caches it for an hour, so it stays as fresh as the site, which updates daily. The forecasts themselves come from LightGBM models trained on 10 years of Steam price history: see the [main repo](https://github.com/Arya-Sardesai/Steam-SaleWaitingGame).
+
+## Hosting
+
+It runs on Render's free tier as a Docker web service, set up by `render.yaml` in the repo root. Render redeploys on every push that changes `api/`, but only after the **API tests** workflow passes. Free services sleep after 15 minutes without traffic, and the first request after that takes about a minute. The website starts waking it as soon as someone opens the alert form.
 
 ## Run locally
 

@@ -1,0 +1,22 @@
+name: API tests
+
+# Runs the API tests on every push that touches the API. Render waits for this check to pass
+# before it redeploys (autoDeployTrigger: checksPass in render.yaml).
+
+on:
+  push:
+    branches: [main]
+    paths: ["api/**", "tests/test_api.py", "tests/test_alerts.py", ".github/workflows/api_tests.yml"]
+  pull_request:
+    paths: ["api/**"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r api/requirements.txt pytest
+      - run: python -m pytest tests/test_api.py tests/test_alerts.py -q

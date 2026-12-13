@@ -1,0 +1,42 @@
+name: Deploy API
+
+# Pushes api/ to a Hugging Face Space (Docker), which builds and serves it.
+# Uses the same HF_TOKEN secret as the daily price job (it needs write access).
+# The Space is created on the first run if it doesn't exist.
+
+on:
+  push:
+    branches: [main]
+    paths: ["api/**", ".github/workflows/deploy_api.yml"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Test
+        run: |
+          pip install -r api/requirements.txt pytest
+          python -m pytest tests/test_api.py -q
+      - name: Push to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SPACE_ID: ${{ vars.HF_SPACE_ID || 'Arya2305/steam-sale-api' }}
+        run: |
+          pip install huggingface_hub
+          python - <<'EOF'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          space = os.environ["SPACE_ID"]
+          api.create_repo(space, repo_type="space", space_sdk="docker", exist_ok=True)
+          api.upload_folder(folder_path="api", repo_id=space, repo_type="space",
+                            ignore_patterns=["__pycache__/*", "*.pyc", "__init__.py"],
+                            commit_message=f"Deploy {os.environ.get('GITHUB_SHA', '')[:7]}")
+          print(f"Deployed: https://huggingface.co/spaces/{space}")
+          print(f"API:      https://{space.replace('/', '-').lower()}.hf.space/docs")
+          EOF

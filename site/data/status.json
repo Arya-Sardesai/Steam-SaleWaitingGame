@@ -1,23 +1,23 @@
 {
- "generated_at": "2026-12-12T22:08+00:00",
- "price_snapshot_date": "2026-12-12",
- "games_tracked": 206421,
- "games_with_metadata": 205879,
- "price_changes": 4632656,
- "sale_events": 2230877,
+ "generated_at": "2026-12-13T20:32+00:00",
+ "price_snapshot_date": "2026-12-13",
+ "games_tracked": 206674,
+ "games_with_metadata": 206311,
+ "price_changes": 4633664,
+ "sale_events": 2231015,
  "history_since": "2016-02-20",
  "predictions": {
-  "forecast": 88418,
-  "on_sale": 9771,
-  "no_history": 14008
+  "forecast": 89057,
+  "on_sale": 9140,
+  "no_history": 14001
  },
  "backfills": {
-  "metadata_done": 206096,
-  "history_done": 146949
+  "metadata_done": 206528,
+  "history_done": 147125
  },
  "dbt": {
-  "finished_at": "2026-12-12T22:01:02.281270Z",
-  "elapsed_seconds": 5.6,
+  "finished_at": "2026-12-13T20:24:13.048357Z",
+  "elapsed_seconds": 7.1,
   "results": {
    "pass": 26,
    "success": 9,

@@ -48,16 +48,19 @@ jobs:
 
       - name: Tests
         if: steps.go.outputs.run == 'true'
-        run: python -m pytest -q
+        # The API's tests need FastAPI, which this job doesn't install; they run in api_tests.yml instead.
+        run: python -m pytest -q --ignore=tests/test_api.py --ignore=tests/test_alerts.py
 
       - name: Refresh game list (picks up new releases)
         if: steps.go.outputs.run == 'true'
         run: python -m steamwait.app_list
 
       - name: Snapshot prices
+        id: snap
         if: steps.go.outputs.run == 'true'
         run: python -m steamwait.snapshot_prices
 
       - name: Upload to Hugging Face
-        if: always() && steps.go.outputs.run == 'true'   # upload whatever we got, even if coverage was low
+        # upload whatever we got, even if coverage was low, but only if the snapshot step actually ran
+        if: always() && steps.go.outputs.run == 'true' && steps.snap.outcome != 'skipped'
         run: python -m steamwait.hf_sync upload
